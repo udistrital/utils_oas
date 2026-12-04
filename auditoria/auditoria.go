@@ -3,6 +3,7 @@ package auditoria
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -22,6 +23,7 @@ const (
 	authorizationKey = "Authorization"
 	userKey          = "user"
 	userInfoURL      = "https://autenticacion.portaloas.udistrital.edu.co/oauth2/userinfo"
+	userCacheTTL     = 60 * time.Minute
 )
 
 var appName, _ = beego.AppConfig.String("appname")
@@ -131,6 +133,19 @@ func resolveUser(ctx *beegoCtx.Context, enforceAuth bool) {
 		}
 	}
 
+	if clientID, exp, err := appToken(reqCtx, token); !errors.Is(err, errNotAppToken) {
+		if err != nil {
+			logs.Error("token de aplicación inválido: %v", err)
+			if enforceAuth {
+				ctx.Input.SetData("message", "unauthorized")
+				ctx.Abort(401, "401")
+			}
+			return
+		}
+		setUser(ctx, reqCtx, token, appPrefix+clientID, min(userCacheTTL, exp.Sub(now())))
+		return
+	}
+
 	var user usuario
 	if status, err := getUserInfo(reqCtx, &user); err != nil {
 		logs.Error("error al validar el token: %v, status %d", err, status)
@@ -141,11 +156,18 @@ func resolveUser(ctx *beegoCtx.Context, enforceAuth bool) {
 		return
 	}
 
-	if err := c.Put(reqCtx, token, user.Sub, 60*time.Minute); err != nil {
-		logs.Warn("error al guardar el token el cache:", err)
+	setUser(ctx, reqCtx, token, user.Sub, userCacheTTL)
+}
+
+// setUser attaches the user to the request and caches it by token.
+func setUser(ctx *beegoCtx.Context, reqCtx context.Context, token, user string, ttl time.Duration) {
+	if ttl > 0 {
+		if err := c.Put(reqCtx, token, user, ttl); err != nil {
+			logs.Warn("error al guardar el token el cache:", err)
+		}
 	}
 
-	ctx.Request = ctx.Request.WithContext(context.WithValue(reqCtx, userKey, user.Sub))
+	ctx.Request = ctx.Request.WithContext(context.WithValue(reqCtx, userKey, user))
 }
 
 func LogRequest(ctx *beegoCtx.Context) {
