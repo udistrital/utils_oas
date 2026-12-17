@@ -34,6 +34,10 @@ func (c *CustomErrorController) Error404() {
 	genericError(c, "404")
 }
 
+func (c *CustomErrorController) Error405() {
+	genericError(c, "405")
+}
+
 func (c *CustomErrorController) Error409() {
 	genericError(c, "409")
 }
