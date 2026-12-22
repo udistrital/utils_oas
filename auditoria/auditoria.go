@@ -21,10 +21,8 @@ import (
 const (
 	authorizationKey = "Authorization"
 	userKey          = "user"
+	userInfoURL      = "https://autenticacion.portaloas.udistrital.edu.co/oauth2/userinfo"
 )
-
-// userInfoURL es variable solo para poder apuntarla a un servidor de prueba en los tests.
-var userInfoURL = "https://autenticacion.portaloas.udistrital.edu.co/oauth2/userinfo"
 
 // usuarioKey es la clave del contexto con el Usuario completo. Es de un tipo propio para que no
 // choque con claves de otros paquetes; se lee con UsuarioDe.
