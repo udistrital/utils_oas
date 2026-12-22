@@ -21,20 +21,34 @@ import (
 const (
 	authorizationKey = "Authorization"
 	userKey          = "user"
-	userInfoURL      = "https://autenticacion.portaloas.udistrital.edu.co/oauth2/userinfo"
 )
+
+// userInfoURL es variable solo para poder apuntarla a un servidor de prueba en los tests.
+var userInfoURL = "https://autenticacion.portaloas.udistrital.edu.co/oauth2/userinfo"
+
+// usuarioKey es la clave del contexto con el Usuario completo. Es de un tipo propio para que no
+// choque con claves de otros paquetes; se lee con UsuarioDe.
+type usuarioKey struct{}
 
 var appName = beego.AppConfig.String("appname")
 var globalLogger = &customSQLLogger{}
 var authHTTPClient = &http.Client{Timeout: 30 * time.Second}
 var c cache.Cache
 
-type usuario struct {
+// Usuario es lo que responde el userinfo del servidor de autenticación para el token de la petición.
+type Usuario struct {
 	Documento          string `json:"documento"`
 	DocumentoCompuesto string `json:"documento_compuesto"`
 	Email              string `json:"email"`
 	Role               string `json:"role"`
 	Sub                string `json:"sub"`
+}
+
+// UsuarioDe devuelve el usuario que el middleware validó para la petición. ok es false si la
+// petición no trajo token o el token no es válido.
+func UsuarioDe(ctx context.Context) (Usuario, bool) {
+	user, ok := ctx.Value(usuarioKey{}).(Usuario)
+	return user, ok
 }
 
 type requestLog struct {
@@ -113,13 +127,12 @@ func resolveUser(ctx *beegoCtx.Context, enforceAuth bool) {
 
 	reqCtx := context.WithValue(ctx.Request.Context(), authorizationKey, token)
 
-	cachedUser := c.Get(token)
-	if user, ok := cachedUser.(string); ok && user != "" {
-		ctx.Request = ctx.Request.WithContext(context.WithValue(reqCtx, userKey, user))
+	if user, ok := c.Get(token).(Usuario); ok && user.Sub != "" {
+		setUser(ctx, reqCtx, user)
 		return
 	}
 
-	var user usuario
+	var user Usuario
 	if status, err := getUserInfo(reqCtx, &user); err != nil {
 		logs.Error("error al validar el token: %v, status %d", err, status)
 		if enforceAuth {
@@ -129,11 +142,19 @@ func resolveUser(ctx *beegoCtx.Context, enforceAuth bool) {
 		return
 	}
 
-	if err := c.Put(token, user.Sub, 60*time.Minute); err != nil {
+	if err := c.Put(token, user, 60*time.Minute); err != nil {
 		logs.Warn("error al guardar el token el cache:", err)
 	}
 
-	ctx.Request = ctx.Request.WithContext(context.WithValue(reqCtx, userKey, user.Sub))
+	setUser(ctx, reqCtx, user)
+}
+
+// setUser deja en el contexto de la petición el sub en userKey, como antes (lo lee LogRequest y
+// quien ya lo usaba), y el usuario completo, que se lee con UsuarioDe.
+func setUser(ctx *beegoCtx.Context, reqCtx context.Context, user Usuario) {
+	reqCtx = context.WithValue(reqCtx, userKey, user.Sub)
+	reqCtx = context.WithValue(reqCtx, usuarioKey{}, user)
+	ctx.Request = ctx.Request.WithContext(reqCtx)
 }
 
 func LogRequest(ctx *beegoCtx.Context) {
