@@ -29,12 +29,17 @@ var globalLogger = &customSQLLogger{}
 var authHTTPClient = &http.Client{Timeout: 30 * time.Second}
 var c cache.Cache
 
-type usuario struct {
+type Usuario struct {
 	Documento          string `json:"documento"`
 	DocumentoCompuesto string `json:"documento_compuesto"`
 	Email              string `json:"email"`
 	Role               string `json:"role"`
 	Sub                string `json:"sub"`
+}
+
+func UserFromContext(ctx context.Context) (Usuario, bool) {
+	user, ok := ctx.Value(userKey).(Usuario)
+	return user, ok
 }
 
 type requestLog struct {
@@ -113,14 +118,13 @@ func resolveUser(ctx *beegoCtx.Context, enforceAuth bool) {
 
 	reqCtx := context.WithValue(ctx.Request.Context(), authorizationKey, token)
 
-	cachedUser := c.Get(token)
-	if user, ok := cachedUser.(string); ok && user != "" {
-		ctx.Request = ctx.Request.WithContext(context.WithValue(reqCtx, userKey, user))
+	if user, ok := c.Get(token).(Usuario); ok && user.Sub != "" {
+		setUser(ctx, reqCtx, user)
 		return
 	}
 
-	var user usuario
-	if status, err := getUserInfo(reqCtx, &user); err != nil {
+	user, status, err := getUserInfo(reqCtx)
+	if err != nil {
 		logs.Error("error al validar el token: %v, status %d", err, status)
 		if enforceAuth {
 			ctx.Input.SetData("message", "unauthorized")
@@ -129,15 +133,16 @@ func resolveUser(ctx *beegoCtx.Context, enforceAuth bool) {
 		return
 	}
 
-	if err := c.Put(token, user.Sub, 60*time.Minute); err != nil {
+	user.Role = filterRoles(user.Role)
+	if err := c.Put(token, user, 60*time.Minute); err != nil {
 		logs.Warn("error al guardar el token el cache:", err)
 	}
 
-	ctx.Request = ctx.Request.WithContext(context.WithValue(reqCtx, userKey, user.Sub))
+	setUser(ctx, reqCtx, user)
 }
 
 func LogRequest(ctx *beegoCtx.Context) {
-	user, _ := ctx.Request.Context().Value(userKey).(string)
+	user, _ := UserFromContext(ctx.Request.Context())
 
 	status := http.StatusOK
 
@@ -161,7 +166,7 @@ func LogRequest(ctx *beegoCtx.Context) {
 		SQLStatement: globalLogger.GetLastQuery(),
 		Status:       status,
 		TraceID:      xray.TraceID(ctx.Request.Context()),
-		User:         user,
+		User:         user.Sub,
 	}
 
 	if jsonData, err := json.Marshal(entry); err != nil {
@@ -185,10 +190,17 @@ func sanitizeInputData(input any) map[string]any {
 	return nil
 }
 
-func getUserInfo(ctx context.Context, target any) (int, error) {
+func setUser(ctx *beegoCtx.Context, reqCtx context.Context, user Usuario) {
+	reqCtx = context.WithValue(reqCtx, userKey, user)
+	ctx.Request = ctx.Request.WithContext(reqCtx)
+}
+
+func getUserInfo(ctx context.Context) (Usuario, int, error) {
+	var user Usuario
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, userInfoURL, nil)
 	if err != nil {
-		return 0, fmt.Errorf("could not create request: %w", err)
+		return user, 0, fmt.Errorf("could not create request: %w", err)
 	}
 
 	req.Header.Set("Accept", "application/json")
@@ -198,19 +210,43 @@ func getUserInfo(ctx context.Context, target any) (int, error) {
 
 	resp, err := authHTTPClient.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("request failed: %w", err)
+		return user, 0, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode > http.StatusIMUsed {
-		return resp.StatusCode, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+		return user, resp.StatusCode, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(target); err != nil {
-		return resp.StatusCode, fmt.Errorf("response body could not be decoded into target: %w", err)
+	if err := json.NewDecoder(resp.Body).Decode(&user); err != nil {
+		return user, resp.StatusCode, fmt.Errorf("response body could not be decoded: %w", err)
 	}
 
-	return resp.StatusCode, nil
+	return user, resp.StatusCode, nil
+}
+
+// filterRoles quita los roles internos o de aplicación.
+func filterRoles(roles string) string {
+	var filtered []string
+	for _, role := range strings.Split(roles, ",") {
+		role = strings.TrimSpace(role)
+		if role == "" {
+			continue
+		}
+		if role == "Internal/everyone" || role == "Internal/selfsignup" || !isInternalOrApplicationRole(role) {
+			filtered = append(filtered, role)
+		}
+	}
+	return strings.Join(filtered, ",")
+}
+
+func isInternalOrApplicationRole(name string) bool {
+	for _, prefix := range []string{"Internal/", "Application/"} {
+		if len(name) >= len(prefix) && strings.EqualFold(name[:len(prefix)], prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *customSQLLogger) Write(p []byte) (int, error) {
