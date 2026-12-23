@@ -241,13 +241,12 @@ func TestGetUserInfo(t *testing.T) {
 	t.Run("decodes the user and reports the status", func(t *testing.T) {
 		setup(t, http.StatusOK, `{"sub":"abc","email":"e@u.edu.co","role":"admin","documento":"123","documento_compuesto":"CC123"}`)
 
-		var user usuario
-		status, err := getUserInfo(context.Background(), &user)
+		user, status, err := getUserInfo(context.Background())
 		if err != nil || status != http.StatusOK {
 			t.Fatalf("getUserInfo = (%d, %v), want (200, nil)", status, err)
 		}
 
-		want := usuario{Documento: "123", DocumentoCompuesto: "CC123", Email: "e@u.edu.co", Role: "admin", Sub: "abc"}
+		want := Usuario{Documento: "123", DocumentoCompuesto: "CC123", Email: "e@u.edu.co", Role: "admin", Sub: "abc"}
 		if user != want {
 			t.Errorf("user = %+v, want %+v", user, want)
 		}
@@ -257,7 +256,7 @@ func TestGetUserInfo(t *testing.T) {
 		stub := setup(t, http.StatusOK, `{"sub":"abc"}`)
 
 		ctx := context.WithValue(context.Background(), authorizationKey, "Bearer tok")
-		if _, err := getUserInfo(ctx, &usuario{}); err != nil {
+		if _, _, err := getUserInfo(ctx); err != nil {
 			t.Fatalf("getUserInfo: %v", err)
 		}
 
@@ -275,7 +274,7 @@ func TestGetUserInfo(t *testing.T) {
 	t.Run("omits the header when the context has no token", func(t *testing.T) {
 		stub := setup(t, http.StatusOK, `{"sub":"abc"}`)
 
-		if _, err := getUserInfo(context.Background(), &usuario{}); err != nil {
+		if _, _, err := getUserInfo(context.Background()); err != nil {
 			t.Fatalf("getUserInfo: %v", err)
 		}
 		if stub.gotAuth != "" {
@@ -286,7 +285,7 @@ func TestGetUserInfo(t *testing.T) {
 	t.Run("reports non-2xx responses", func(t *testing.T) {
 		setup(t, http.StatusUnauthorized, `{}`)
 
-		status, err := getUserInfo(context.Background(), &usuario{})
+		_, status, err := getUserInfo(context.Background())
 		if err == nil {
 			t.Fatal("want an error for a 401")
 		}
@@ -298,7 +297,7 @@ func TestGetUserInfo(t *testing.T) {
 	t.Run("226 is still treated as success", func(t *testing.T) {
 		setup(t, http.StatusIMUsed, `{"sub":"abc"}`)
 
-		status, err := getUserInfo(context.Background(), &usuario{})
+		_, status, err := getUserInfo(context.Background())
 		if err != nil {
 			t.Errorf("getUserInfo = (%d, %v), want no error at the 226 boundary", status, err)
 		}
@@ -307,7 +306,7 @@ func TestGetUserInfo(t *testing.T) {
 	t.Run("reports an undecodable body", func(t *testing.T) {
 		setup(t, http.StatusOK, `not json`)
 
-		status, err := getUserInfo(context.Background(), &usuario{})
+		_, status, err := getUserInfo(context.Background())
 		if err == nil {
 			t.Fatal("want a decode error")
 		}
@@ -319,7 +318,7 @@ func TestGetUserInfo(t *testing.T) {
 	t.Run("reports a transport failure", func(t *testing.T) {
 		installStub(t, &stubTransport{err: errors.New("dial refused")})
 
-		status, err := getUserInfo(context.Background(), &usuario{})
+		_, status, err := getUserInfo(context.Background())
 		if err == nil {
 			t.Fatal("want a transport error")
 		}
@@ -327,6 +326,19 @@ func TestGetUserInfo(t *testing.T) {
 			t.Errorf("status = %d, want 0 when no response arrived", status)
 		}
 	})
+}
+
+func TestFilterRoles(t *testing.T) {
+	for roles, want := range map[string]string{
+		"":                             "",
+		"Internal/otro":                "",
+		"ROL_PRUEBA,Internal/everyone": "ROL_PRUEBA,Internal/everyone",
+		"A, Internal/otro,internal/x,Application/app,APPLICATION/y,Internal/selfsignup,B,Internal": "A,Internal/selfsignup,B,Internal",
+	} {
+		if got := filterRoles(roles); got != want {
+			t.Errorf("filterRoles(%q) = %q, want %q", roles, got, want)
+		}
+	}
 }
 
 // logEntry unmarshals the single JSON line LogRequest is expected to emit.
@@ -351,7 +363,7 @@ func TestLogRequest(t *testing.T) {
 		lc := captureLogs(t)
 
 		ctx := newCtx("api.example.com", "")
-		ctx.Request = ctx.Request.WithContext(context.WithValue(ctx.Request.Context(), userKey, "user-abc"))
+		ctx.Request = ctx.Request.WithContext(context.WithValue(ctx.Request.Context(), userKey, Usuario{Sub: "user-abc"}))
 		ctx.Input.SetData("message", "unauthorized")
 		ctx.ResponseWriter.Status = http.StatusCreated
 

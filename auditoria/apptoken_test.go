@@ -112,7 +112,7 @@ func TestAppTokenIdentifiesTheApplication(t *testing.T) {
 		t.Fatal("aborted, want the application token accepted")
 	}
 
-	if got := ctx.Request.Context().Value(userKey); got != "app:client-123" {
+	if got := ctx.Request.Context().Value(userKey); got != (Usuario{Sub: "app:client-123"}) {
 		t.Errorf("userKey = %v, want app:client-123", got)
 	}
 	if got := ctx.Request.Context().Value(authorizationKey); got != token {
@@ -124,7 +124,7 @@ func TestAppTokenIdentifiesTheApplication(t *testing.T) {
 	if keysStub.gotURL != jwksURL {
 		t.Errorf("keys fetched from %q, want %q", keysStub.gotURL, jwksURL)
 	}
-	if cached, err := c.Get(context.Background(), token); err != nil || cached != "app:client-123" {
+	if cached, err := c.Get(context.Background(), token); err != nil || cached != (Usuario{Sub: "app:client-123"}) {
 		t.Errorf("cache = %v (err %v), want app:client-123", cached, err)
 	}
 
@@ -165,7 +165,7 @@ func TestOtherTokensStillUseUserinfo(t *testing.T) {
 			if stub.calls != 1 {
 				t.Errorf("userinfo called %d times, want 1", stub.calls)
 			}
-			if got := ctx.Request.Context().Value(userKey); got != "user-abc" {
+			if got := ctx.Request.Context().Value(userKey); got != (Usuario{Sub: "user-abc"}) {
 				t.Errorf("userKey = %v, want user-abc", got)
 			}
 		})

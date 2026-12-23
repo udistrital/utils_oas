@@ -123,7 +123,7 @@ func TestResolveUserKeepsIdentityWhenTheCacheWriteFails(t *testing.T) {
 	}
 
 	reqCtx := ctx.Request.Context()
-	if got := reqCtx.Value(userKey); got != "user-abc" {
+	if got := reqCtx.Value(userKey); got != (Usuario{Sub: "user-abc"}) {
 		t.Errorf("userKey = %v, want user-abc despite the failed cache write", got)
 	}
 	if got := reqCtx.Value(authorizationKey); got != "Bearer tok-3" {
@@ -150,7 +150,7 @@ func TestResolveUserOnCacheMiss(t *testing.T) {
 			}
 
 			reqCtx := ctx.Request.Context()
-			if got := reqCtx.Value(userKey); got != "user-abc" {
+			if got := reqCtx.Value(userKey); got != (Usuario{Sub: "user-abc"}) {
 				t.Errorf("userKey = %v, want user-abc", got)
 			}
 			// Downstream service calls read the token from here.
@@ -159,16 +159,40 @@ func TestResolveUserOnCacheMiss(t *testing.T) {
 			}
 
 			cached, err := c.Get(context.Background(), "Bearer tok-1")
-			if err != nil || cached != "user-abc" {
+			if err != nil || cached != (Usuario{Sub: "user-abc"}) {
 				t.Errorf("cache = %v (err %v), want user-abc", cached, err)
 			}
 		})
 	}
 }
 
+// The whole user is available, with its roles filtered, both when it comes from
+// userinfo and when it comes from the cache.
+func TestUserFromContext(t *testing.T) {
+	stub := setup(t, http.StatusOK, `{"sub":"abc","email":"e@u.edu.co","role":"ADMIN,Internal/otro,Internal/everyone","documento":"123","documento_compuesto":"CC123"}`)
+	want := Usuario{Documento: "123", DocumentoCompuesto: "CC123", Email: "e@u.edu.co", Role: "ADMIN,Internal/everyone", Sub: "abc"}
+
+	for _, source := range []string{"userinfo", "cache"} {
+		ctx := newCtx("api.example.com", "Bearer tok")
+		if call(ctx, true) {
+			t.Fatalf("%s: aborted, want the request to pass", source)
+		}
+		if got, ok := UserFromContext(ctx.Request.Context()); !ok || got != want {
+			t.Errorf("%s: UserFromContext = (%+v, %v), want (%+v, true)", source, got, ok, want)
+		}
+	}
+	if stub.calls != 1 {
+		t.Errorf("userinfo called %d times, want 1", stub.calls)
+	}
+
+	if got, ok := UserFromContext(context.Background()); ok {
+		t.Errorf("UserFromContext = (%+v, true), want no user", got)
+	}
+}
+
 func TestResolveUserOnCacheHit(t *testing.T) {
 	stub := setup(t, http.StatusOK, `{"sub":"should-not-be-used"}`)
-	if err := c.Put(context.Background(), "Bearer tok-2", "cached-user", time.Minute); err != nil {
+	if err := c.Put(context.Background(), "Bearer tok-2", Usuario{Sub: "cached-user"}, time.Minute); err != nil {
 		t.Fatalf("cache put: %v", err)
 	}
 
@@ -182,7 +206,7 @@ func TestResolveUserOnCacheHit(t *testing.T) {
 	}
 
 	reqCtx := ctx.Request.Context()
-	if got := reqCtx.Value(userKey); got != "cached-user" {
+	if got := reqCtx.Value(userKey); got != (Usuario{Sub: "cached-user"}) {
 		t.Errorf("userKey = %v, want cached-user", got)
 	}
 	// Regression guard: the cache-hit path must still carry the token forward.
