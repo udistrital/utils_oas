@@ -151,36 +151,6 @@ func captureLogs(t *testing.T) *logCapture {
 	return captured
 }
 
-func TestSanitizeInputData(t *testing.T) {
-	t.Run("string keys pass through", func(t *testing.T) {
-		in := map[string]any{"a": 1}
-
-		got := sanitizeInputData(in)
-		if len(got) != 1 || got["a"] != 1 {
-			t.Errorf("got %v, want {a:1}", got)
-		}
-	})
-
-	t.Run("any keys are stringified", func(t *testing.T) {
-		got := sanitizeInputData(map[any]any{"message": "unauthorized", 7: "seven"})
-
-		if got["message"] != "unauthorized" {
-			t.Errorf("message = %v, want unauthorized", got["message"])
-		}
-		if got["7"] != "seven" {
-			t.Errorf("key 7 = %v, want seven under string key %q", got["7"], "7")
-		}
-	})
-
-	t.Run("unsupported types yield nil", func(t *testing.T) {
-		for _, in := range []any{nil, "a string", 42, []string{"x"}} {
-			if got := sanitizeInputData(in); got != nil {
-				t.Errorf("sanitizeInputData(%v) = %v, want nil", in, got)
-			}
-		}
-	})
-}
-
 func TestCustomSQLLogger(t *testing.T) {
 	t.Run("captures a SQL statement", func(t *testing.T) {
 		l := &customSQLLogger{}
@@ -364,20 +334,26 @@ func TestLogRequest(t *testing.T) {
 
 		ctx := newCtx("api.example.com", "")
 		ctx.Request = ctx.Request.WithContext(context.WithValue(ctx.Request.Context(), userKey, Usuario{Sub: "user-abc"}))
-		ctx.Input.SetData("message", "unauthorized")
+		ctx.Request.Header.Add("X-Forwarded-For", "203.0.113.7, 10.0.0.1")
+		ctx.Request.Header.Add("X-Forwarded-For", "10.0.0.2")
+		ctx.Input.SetData("RouterPattern", "/v1/foo")
+		ctx.Input.SetData("json", "response body")
 		ctx.ResponseWriter.Status = http.StatusCreated
 
 		LogRequest(ctx)
 
 		entry := logEntry(t, lc)
 		checks := map[string]any{
-			"method":  http.MethodGet,
-			"path":    "/v1/foo",
-			"query":   "page=2",
-			"host":    "api.example.com",
-			"user":    "user-abc",
-			"status":  float64(http.StatusCreated),
-			"ip_user": "192.0.2.1",
+			"method":          http.MethodGet,
+			"path":            "/v1/foo",
+			"query":           "page=2",
+			"host":            "api.example.com",
+			"user":            "user-abc",
+			"status_code":     float64(http.StatusCreated),
+			"ip_user":         "203.0.113.7",
+			"remote_addr":     "192.0.2.1:1234",
+			"route":           "/v1/foo",
+			"x_forwarded_for": "203.0.113.7, 10.0.0.1, 10.0.0.2",
 		}
 		for field, want := range checks {
 			if got := entry[field]; got != want {
@@ -385,9 +361,21 @@ func TestLogRequest(t *testing.T) {
 			}
 		}
 
-		data, ok := entry["data"].(map[string]any)
-		if !ok || data["message"] != "unauthorized" {
-			t.Errorf("data = %v, want it to carry message=unauthorized", entry["data"])
+		if data, present := entry["data"]; present {
+			t.Errorf("data = %v, want the response body left out", data)
+		}
+	})
+
+	t.Run("omits the fields that are unavailable", func(t *testing.T) {
+		lc := captureLogs(t)
+
+		LogRequest(newCtx("api.example.com", ""))
+
+		entry := logEntry(t, lc)
+		for _, field := range []string{"duration_ns", "route", "x_forwarded_for"} {
+			if got, present := entry[field]; present {
+				t.Errorf("%s = %v, want it omitted", field, got)
+			}
 		}
 	})
 
@@ -415,8 +403,8 @@ func TestLogRequest(t *testing.T) {
 
 				LogRequest(ctx)
 
-				if got := logEntry(t, lc)["status"]; got != tc.wantStatus {
-					t.Errorf("status = %v, want %v", got, tc.wantStatus)
+				if got := logEntry(t, lc)["status_code"]; got != tc.wantStatus {
+					t.Errorf("status_code = %v, want %v", got, tc.wantStatus)
 				}
 			})
 		}
@@ -472,6 +460,38 @@ func TestInitInitialisesTheCache(t *testing.T) {
 			}
 			if err := c.Put(context.Background(), "k", "v", 0); err != nil {
 				t.Errorf("cache unusable: %v", err)
+			}
+		})
+	}
+}
+
+// The start time must be recorded before resolveUser returns or aborts, so that
+// every outcome is logged with its duration.
+func TestLogRequestDuration(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		token     string
+		status    int
+		wantAbort bool
+	}{
+		{"valid token", "Bearer ok", http.StatusOK, false},
+		{"missing token", "", http.StatusOK, true},
+		{"rejected token", "Bearer bad", http.StatusUnauthorized, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withRunMode(t, beego.PROD)
+			setup(t, tc.status, `{"sub":"user-abc"}`)
+			ctx := newCtx("api.example.com", tc.token)
+
+			if got := call(ctx, true); got != tc.wantAbort {
+				t.Fatalf("aborted = %v, want %v", got, tc.wantAbort)
+			}
+
+			lc := captureLogs(t)
+			LogRequest(ctx)
+
+			if got, _ := logEntry(t, lc)["duration_ns"].(float64); got <= 0 {
+				t.Errorf("duration_ns = %v, want a positive duration", got)
 			}
 		})
 	}
