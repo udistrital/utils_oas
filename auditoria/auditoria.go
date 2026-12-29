@@ -20,6 +20,7 @@ import (
 
 const (
 	authorizationKey = "Authorization"
+	startTimeKey     = "startTime"
 	userKey          = "user"
 	userInfoURL      = "https://autenticacion.portaloas.udistrital.edu.co/oauth2/userinfo"
 )
@@ -43,20 +44,23 @@ func UserFromContext(ctx context.Context) (Usuario, bool) {
 }
 
 type requestLog struct {
-	AppName      string         `json:"app_name"`
-	Agent        string         `json:"agent,omitempty"`
-	Data         map[string]any `json:"data"`
-	Date         string         `json:"date"`
-	Host         string         `json:"host"`
-	IPUser       string         `json:"ip_user"`
-	Method       string         `json:"method"`
-	Path         string         `json:"path"`
-	Query        string         `json:"query,omitempty"`
-	Schema       string         `json:"schema,omitempty"`
-	SQLStatement string         `json:"sql_statement,omitempty"`
-	Status       int            `json:"status"`
-	TraceID      string         `json:"trace_id,omitempty"`
-	User         string         `json:"user"`
+	AppName       string `json:"app_name"`
+	Agent         string `json:"agent,omitempty"`
+	Date          string `json:"date"`
+	DurationNS    int64  `json:"duration_ns,omitempty"`
+	Host          string `json:"host"`
+	IPUser        string `json:"ip_user"`
+	Method        string `json:"method"`
+	Path          string `json:"path"`
+	Query         string `json:"query,omitempty"`
+	RemoteAddr    string `json:"remote_addr"`
+	Route         string `json:"route,omitempty"`
+	Schema        string `json:"schema,omitempty"`
+	SQLStatement  string `json:"sql_statement,omitempty"`
+	StatusCode    int    `json:"status_code"`
+	TraceID       string `json:"trace_id,omitempty"`
+	User          string `json:"user"`
+	XForwardedFor string `json:"x_forwarded_for,omitempty"`
 }
 
 // customSQLLogger intercepts beego ORM debug output to capture the last executed
@@ -105,6 +109,9 @@ func configureMiddleware(enforceAuth bool) {
 }
 
 func resolveUser(ctx *beegoCtx.Context, enforceAuth bool) {
+	reqCtx := context.WithValue(ctx.Request.Context(), startTimeKey, time.Now())
+	ctx.Request = ctx.Request.WithContext(reqCtx)
+
 	token := ctx.Request.Header.Get(authorizationKey)
 	if token == "" {
 		if enforceAuth && beego.BConfig.RunMode != beego.DEV {
@@ -116,7 +123,7 @@ func resolveUser(ctx *beegoCtx.Context, enforceAuth bool) {
 		return
 	}
 
-	reqCtx := context.WithValue(ctx.Request.Context(), authorizationKey, token)
+	reqCtx = context.WithValue(reqCtx, authorizationKey, token)
 
 	if user, ok := c.Get(token).(Usuario); ok && user.Sub != "" {
 		setUser(ctx, reqCtx, user)
@@ -152,21 +159,26 @@ func LogRequest(ctx *beegoCtx.Context) {
 		status = ctx.Output.Status
 	}
 
+	route, _ := ctx.Input.GetData("RouterPattern").(string)
+
 	entry := requestLog{
-		AppName:      appName,
-		Agent:        ctx.Input.UserAgent(),
-		Data:         sanitizeInputData(ctx.Input.Data()),
-		Date:         time.Now().Format(time.RFC3339),
-		Host:         ctx.Request.Host,
-		IPUser:       ctx.Input.IP(),
-		Method:       ctx.Request.Method,
-		Path:         ctx.Request.URL.Path,
-		Query:        ctx.Request.URL.RawQuery,
-		Schema:       ctx.Input.Scheme(),
-		SQLStatement: globalLogger.GetLastQuery(),
-		Status:       status,
-		TraceID:      xray.TraceID(ctx.Request.Context()),
-		User:         user.Sub,
+		AppName:       appName,
+		Agent:         ctx.Input.UserAgent(),
+		Date:          time.Now().Format(time.RFC3339),
+		DurationNS:    elapsedNS(ctx.Request.Context()),
+		Host:          ctx.Request.Host,
+		IPUser:        ctx.Input.IP(),
+		Method:        ctx.Request.Method,
+		Path:          ctx.Request.URL.Path,
+		Query:         ctx.Request.URL.RawQuery,
+		RemoteAddr:    ctx.Request.RemoteAddr,
+		Route:         route,
+		Schema:        ctx.Input.Scheme(),
+		SQLStatement:  globalLogger.GetLastQuery(),
+		StatusCode:    status,
+		TraceID:       xray.TraceID(ctx.Request.Context()),
+		User:          user.Sub,
+		XForwardedFor: strings.Join(ctx.Request.Header.Values("X-Forwarded-For"), ", "),
 	}
 
 	if jsonData, err := json.Marshal(entry); err != nil {
@@ -176,18 +188,12 @@ func LogRequest(ctx *beegoCtx.Context) {
 	}
 }
 
-func sanitizeInputData(input any) map[string]any {
-	switch data := input.(type) {
-	case map[string]any:
-		return data
-	case map[any]any:
-		converted := make(map[string]any, len(data))
-		for k, v := range data {
-			converted[fmt.Sprintf("%v", k)] = v
-		}
-		return converted
+func elapsedNS(ctx context.Context) int64 {
+	start, ok := ctx.Value(startTimeKey).(time.Time)
+	if !ok {
+		return 0
 	}
-	return nil
+	return time.Since(start).Nanoseconds()
 }
 
 func setUser(ctx *beegoCtx.Context, reqCtx context.Context, user Usuario) {
