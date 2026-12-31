@@ -2,8 +2,11 @@ package xray
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-xray-sdk-go/v2/xray"
@@ -146,4 +149,61 @@ func TestBeginSegmentHonorsNotSampled(t *testing.T) {
 		t.Fatal("expected upstream Sampled=0 to be honored")
 	}
 	EndSegment(ctx)
+}
+
+func TestTracesOmitQuery(t *testing.T) {
+	const secret = "1012345678"
+	const query = "?query=Numero:" + secret
+
+	ctx := newBeegoCtx(t, "api.example.com", "")
+	ctx.Request.URL.RawQuery = strings.TrimPrefix(query, "?")
+	beginSegment(ctx)
+	seg := xray.GetSegment(ctx.Request.Context())
+
+	if got, want := seg.GetHTTP().GetRequest().URL, "http://api.example.com/v1/arbol/1"; got != want {
+		t.Errorf("incoming URL = %q, want %q", got, want)
+	}
+
+	// The connection is refused, so the client returns an error with the full URL.
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	req, _ := http.NewRequestWithContext(ctx.Request.Context(), http.MethodGet, srv.URL+"/v1/datos_identificacion"+query, nil)
+	_, subseg := BeginSubsegment(req.Context(), req)
+
+	if got, want := subseg.GetHTTP().GetRequest().URL, srv.URL+"/v1/datos_identificacion"; got != want {
+		t.Errorf("outgoing URL = %q, want %q", got, want)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("expected a connection error")
+	}
+	CloseSubsegment(subseg, resp, err)
+	EndSegment(ctx)
+
+	if req.URL.RawQuery == "" || !strings.Contains(err.Error(), secret) {
+		t.Error("the request and the caller's error must keep the query")
+	}
+	if !subseg.Fault || !strings.Contains(subseg.GetCause().Exceptions[0].Message, "/v1/datos_identificacion") {
+		t.Errorf("the failure must stay recorded with its cause: %+v", subseg.GetCause())
+	}
+	for _, s := range []*xray.Segment{seg, subseg} {
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), secret) {
+			t.Errorf("trace contains the query: %s", data)
+		}
+	}
+}
+
+func TestErrorWithoutQuery(t *testing.T) {
+	if errorWithoutQuery(nil) != nil {
+		t.Error("nil must stay nil")
+	}
+	if err := errors.New("boom"); errorWithoutQuery(err) != err {
+		t.Error("errors without a URL must not change")
+	}
 }

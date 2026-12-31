@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -107,7 +108,7 @@ func startSegment(r *http.Request, name, scheme string) context.Context {
 	seg.HTTP = &xray.HTTPData{
 		Request: &xray.RequestData{
 			Method: r.Method,
-			URL:    scheme + "://" + r.Host + r.URL.RequestURI(),
+			URL:    scheme + "://" + r.Host + r.URL.EscapedPath(),
 		},
 	}
 
@@ -142,7 +143,7 @@ func BeginSubsegment(ctx context.Context, req *http.Request) (context.Context, *
 	ctx, subseg := xray.BeginSubsegment(ctx, req.Host)
 	subseg.Namespace = "remote"
 	subseg.HTTP = &xray.HTTPData{
-		Request: &xray.RequestData{Method: req.Method, URL: req.URL.String()},
+		Request: &xray.RequestData{Method: req.Method, URL: urlWithoutQuery(req.URL)},
 	}
 	req.Header.Set(traceIDKey, subseg.DownstreamHeader().String())
 
@@ -169,7 +170,33 @@ func CloseSubsegment(subseg *xray.Segment, resp *http.Response, err error) {
 	}
 
 	xray.HttpCaptureResponse(subseg, statusCode)
-	subseg.Close(err)
+	subseg.Close(errorWithoutQuery(err))
+}
+
+// urlWithoutQuery returns u without its query and fragment, which may carry
+// personal data that must not be stored in traces.
+func urlWithoutQuery(u *url.URL) string {
+	clean := *u
+	clean.RawQuery = ""
+	clean.ForceQuery = false
+	clean.Fragment = ""
+	clean.RawFragment = ""
+	return clean.String()
+}
+
+// errorWithoutQuery returns err without the query of the URL that http.Client
+// includes in its errors. It does not modify err.
+func errorWithoutQuery(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+
+	u, parseErr := url.Parse(urlErr.URL)
+	if parseErr != nil {
+		return urlErr.Err
+	}
+	return &url.Error{Op: urlErr.Op, URL: urlWithoutQuery(u), Err: urlErr.Err}
 }
 
 // BeginSegmentSec starts a subsegment for req under the most recently traced
