@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -47,7 +48,7 @@ func GetWithTotalCount(ctx context.Context, urlp string, target any) (status, to
 func getWithHeaders(ctx context.Context, urlp string, target any) (int, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, urlp, nil)
 	if err != nil {
-		return 0, nil, fmt.Errorf("could not create request: %w", err)
+		return 0, nil, fmt.Errorf("could not create request: %w", withoutURL(err))
 	}
 
 	resp, err := doRequest(defaultClient, req)
@@ -61,7 +62,7 @@ func getWithHeaders(ctx context.Context, urlp string, target any) (int, http.Hea
 		return resp.StatusCode, resp.Header, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(target); err != nil {
+	if err := decodeBody(resp, target); err != nil {
 		return resp.StatusCode, resp.Header, fmt.Errorf("%w: %w", ErrResponseDecode, err)
 	}
 
@@ -81,7 +82,7 @@ func PostWithContext(ctx context.Context, urlp string, body, target any) (int, e
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, urlp, b)
 	if err != nil {
-		return 0, fmt.Errorf("could not create request: %w", err)
+		return 0, fmt.Errorf("could not create request: %w", withoutURL(err))
 	}
 
 	req.Header.Set(contentTypeKey, contentTypeJSON)
@@ -97,7 +98,7 @@ func PostWithContext(ctx context.Context, urlp string, body, target any) (int, e
 		return resp.StatusCode, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(target); err != nil {
+	if err := decodeBody(resp, target); err != nil {
 		return resp.StatusCode, fmt.Errorf("%w: %w", ErrResponseDecode, err)
 	}
 
@@ -117,7 +118,7 @@ func PutWithContext(ctx context.Context, urlp string, body, target any) (int, er
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, urlp, b)
 	if err != nil {
-		return 0, fmt.Errorf("could not create request: %w", err)
+		return 0, fmt.Errorf("could not create request: %w", withoutURL(err))
 	}
 
 	req.Header.Set(contentTypeKey, contentTypeJSON)
@@ -133,7 +134,7 @@ func PutWithContext(ctx context.Context, urlp string, body, target any) (int, er
 		return resp.StatusCode, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(target); err != nil {
+	if err := decodeBody(resp, target); err != nil {
 		return resp.StatusCode, fmt.Errorf("%w: %w", ErrResponseDecode, err)
 	}
 
@@ -153,7 +154,7 @@ func PatchWithContext(ctx context.Context, urlp string, body, target any) (int, 
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, urlp, b)
 	if err != nil {
-		return 0, fmt.Errorf("could not create request: %w", err)
+		return 0, fmt.Errorf("could not create request: %w", withoutURL(err))
 	}
 
 	req.Header.Set(contentTypeKey, contentTypeJSON)
@@ -169,7 +170,7 @@ func PatchWithContext(ctx context.Context, urlp string, body, target any) (int, 
 		return resp.StatusCode, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(target); err != nil {
+	if err := decodeBody(resp, target); err != nil {
 		return resp.StatusCode, fmt.Errorf("%w: %w", ErrResponseDecode, err)
 	}
 
@@ -181,7 +182,7 @@ func PatchWithContext(ctx context.Context, urlp string, body, target any) (int, 
 func DeleteWithContext(ctx context.Context, urlp string, target any) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, urlp, nil)
 	if err != nil {
-		return 0, fmt.Errorf("could not create request: %w", err)
+		return 0, fmt.Errorf("could not create request: %w", withoutURL(err))
 	}
 
 	resp, err := doRequest(defaultClient, req)
@@ -195,7 +196,7 @@ func DeleteWithContext(ctx context.Context, urlp string, target any) (int, error
 		return resp.StatusCode, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(target); err != nil {
+	if err := decodeBody(resp, target); err != nil {
 		return resp.StatusCode, fmt.Errorf("%w: %w", ErrResponseDecode, err)
 	}
 
@@ -218,5 +219,25 @@ func doRequest(client *http.Client, req *http.Request) (*http.Response, error) {
 	resp, err := client.Do(req.WithContext(ctx))
 	xray.CloseSubsegment(subseg, resp, err)
 
-	return resp, err
+	return resp, withoutURL(err)
+}
+
+// withoutURL returns the cause of err without the URL that net/http includes in
+// its errors, whose path and query may carry personal data. The cause may still
+// name the host.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
+}
+
+// decodeBody decodes the JSON body of resp into target. A 204 response has no
+// body, so target is left untouched.
+func decodeBody(resp *http.Response, target any) error {
+	if resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(target)
 }
